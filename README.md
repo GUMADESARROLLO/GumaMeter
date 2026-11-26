@@ -60,7 +60,8 @@ La dirección se escribe **sin** `/api/sac`; la app lo agrega. Por defecto es `h
   ```json
   {
     "servidor": "http://servidor/SAC/public",
-    "iniciar_con_windows": true
+    "iniciar_con_windows": true,
+    "latido_seg": 60
   }
   ```
 
@@ -68,6 +69,31 @@ El valor por defecto está en `src/settings.py` (`SERVIDOR_POR_DEFECTO`). Convie
 dirección real antes de compilar, para que nadie tenga que configurarla.
 
 Si se cambia el servidor con una sesión abierta, la app cierra esa sesión y pide entrar de nuevo.
+
+## Contraseña de configuración
+
+La configuración está protegida: para abrir **Configuración** (desde el menú o desde la ventana de inicio de
+sesión) y para mover el interruptor **Iniciar con Windows** hay que escribir la contraseña de configuración.
+Cambiar de estado, cerrar sesión y salir no la piden.
+
+- **Contraseña inicial:** se escribe en el archivo `.env` de la raíz del proyecto (`CLAVE_CONFIG=...`), que **no se
+  sube a git**. Al compilar, `build.ps1` ejecuta `tools/generar_clave.py`, que deja solo su huella (PBKDF2) en
+  `src/_clave_inicial.py` (tampoco se sube) y eso es lo que va dentro del `.exe`. Para cambiarla: editar `.env` y
+  volver a compilar. En un equipo nuevo de desarrollo: copiar `.env.example` como `.env`.
+- **Sin `.env`:** `build.ps1` se detiene. Si se ejecuta el código fuente sin haber generado la huella, la
+  configuración queda bloqueada.
+- **Cambiarla en un equipo:** Configuración → "Nueva contraseña de configuración" (mínimo 6 caracteres). Queda en
+  el `config.json` de ese equipo, también como huella.
+- **Si se olvida:** borrar el campo `"clave"` de `config.json` (o el archivo); vuelve a valer la inicial.
+- **Intentos:** al quinto intento fallido el diálogo se cierra.
+- **Alcance:** protege las pantallas de la app. Quien edite `config.json` a mano puede cambiar el servidor o el
+  latido sin la contraseña; el archivo está en el perfil del usuario de Windows.
+
+## Cada cuánto se envía el latido
+
+En Configuración, "Enviar el latido cada (segundos)": entre **15 y 120**, por defecto 60. Un valor mayor reduce
+la carga del servidor; no puede pasar de 120 porque el servidor pasa a Desconectado a quien lleva 3 minutos sin
+señal. El uso de aplicaciones viaja con cada latido, así que sigue el mismo ritmo. El cambio se aplica al guardar.
 
 ## Instalar en cada máquina
 
@@ -117,7 +143,7 @@ Iniciar sesión **no** cambia el estado: la app muestra el que devuelve el servi
 | **Usuario desactivado o sin rol SAC (403)** | Igual que el 401, mostrando el mensaje del servidor. | Lo decide el servidor. |
 | **Cerrar sesión sin conexión** | Borra el token local igual. | El servidor lo pasa a Desconectado por falta de señal; el token queda sin revocar hasta que venza. |
 
-La señal de vida (latido) sale cada **60 segundos**. Su respuesta trae el estado vigente, así que un
+La señal de vida (latido) sale cada **60 segundos** (se puede cambiar en Configuración). Su respuesta trae el estado vigente, así que un
 cambio hecho en el servidor (por ejemplo, desde el sistema web) aparece en el ícono en menos de un minuto.
 Al abrir el menú también se consulta el estado, para verlo al día.
 
@@ -162,7 +188,7 @@ Los umbrales están en `src/uso.py` (`PASO`, `UMBRAL_INACTIVO`, `TOPE`).
 | Dato | Lugar |
 |---|---|
 | Token de sesión | Administrador de credenciales de Windows → Credenciales de Windows → `GumaMeter`. Nunca en texto plano. |
-| URL del servidor e "Iniciar con Windows" | `%APPDATA%\GumaMeter\config.json` |
+| URL del servidor, "Iniciar con Windows", latido y huella de la contraseña de configuración | `%APPDATA%\GumaMeter\config.json` |
 | Inicio con Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 
 La contraseña no se guarda en ningún lado.
@@ -210,6 +236,8 @@ assets/
 tools/
   mock_api.py         servidor simulado
   make_icon.py        favicon-20.png -> icon.ico (16, 24, 32, 48, 256)
+  generar_clave.py    .env -> src/_clave_inicial.py (huella de la contraseña de configuración)
+  huella_clave.py     huella de una contraseña, para dejarla en el config.json de un equipo
 tests/                pytest: cliente de la API, lógica del estado y servidor simulado
 GumaMeter.spec      receta de PyInstaller
 build.ps1             compilación completa

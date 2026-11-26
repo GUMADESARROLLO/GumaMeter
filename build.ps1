@@ -41,6 +41,9 @@ Paso "Instalar dependencias" {
 
 Paso "Generar el ícono" { & $Py tools\make_icon.py }
 
+# La contraseña de configuración sale de .env; al .exe solo va su huella.
+Paso "Generar la huella de la contraseña (.env)" { & $Py tools\generar_clave.py }
+
 if (-not $SinPruebas) {
     Paso "Pruebas" { & $Py -m pytest -q }
 }

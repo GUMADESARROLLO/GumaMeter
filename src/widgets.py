@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QIntValidator, QPainter
 from PySide6.QtWidgets import (
     QDialog,
     QGraphicsDropShadowEffect,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import settings
 import theme
 
 
@@ -194,10 +195,65 @@ def confirmar(titulo: str, mensaje: str, aceptar: str, cancelar: str = "Cancelar
     return dlg.exec() == QDialog.DialogCode.Accepted
 
 
-class DialogoConfiguracion(QDialog):
-    """URL del servidor e inicio con Windows."""
+def pedir_clave(es_correcta) -> bool:
+    """Pide la contraseña de configuración. True solo si se escribió la correcta."""
+    dlg = QDialog()
+    _preparar_dialogo(dlg, "GumaMeter")
+    dlg.setFixedWidth(380)
 
-    def __init__(self, servidor: str, iniciar_con_windows: bool, parent: QWidget | None = None):
+    caja = QVBoxLayout(dlg)
+    caja.setContentsMargins(24, 22, 24, 20)
+    caja.setSpacing(6)
+    t = etiqueta("Contraseña de configuración", "titulo")
+    t.setStyleSheet("font-size: 17px;")
+    caja.addWidget(t)
+    m = etiqueta("La configuración de esta app está protegida. Escribe la contraseña para continuar.", "subtitulo")
+    m.setWordWrap(True)
+    caja.addWidget(m)
+    caja.addSpacing(8)
+    campo = CampoTexto()
+    campo.setEchoMode(QLineEdit.EchoMode.Password)
+    campo.setAccessibleName("Contraseña de configuración")
+    caja.addWidget(campo)
+    error = etiqueta("", "error")
+    error.hide()
+    caja.addWidget(error)
+    caja.addSpacing(12)
+
+    fallos = [0]
+
+    def revisar() -> None:
+        if es_correcta(campo.text()):
+            dlg.accept()
+            return
+        fallos[0] += 1
+        if fallos[0] >= 5:
+            dlg.reject()  # demasiados intentos: hay que volver a abrir
+            return
+        error.setText("La contraseña no es correcta.")
+        error.show()
+        campo.clear()
+        campo.setFocus()
+
+    fila = QHBoxLayout()
+    fila.setSpacing(10)
+    b_no = boton("Cancelar", "secundario")
+    b_si = boton("Continuar", "primario")
+    b_si.setDefault(True)
+    b_no.clicked.connect(dlg.reject)
+    b_si.clicked.connect(revisar)
+    fila.addStretch(1)
+    fila.addWidget(b_no)
+    fila.addWidget(b_si)
+    caja.addLayout(fila)
+    campo.setFocus()
+    return dlg.exec() == QDialog.DialogCode.Accepted
+
+
+class DialogoConfiguracion(QDialog):
+    """URL del servidor, latido, inicio con Windows y contraseña de configuración."""
+
+    def __init__(self, servidor: str, iniciar_con_windows: bool, latido_seg: int = settings.LATIDO_POR_DEFECTO, parent: QWidget | None = None):
         super().__init__(parent)
         _preparar_dialogo(self, "Configuración · GumaMeter")
         self.setFixedWidth(430)
@@ -223,6 +279,32 @@ class DialogoConfiguracion(QDialog):
         self.campo.setPlaceholderText("http://sac.umk.local")
         caja.addWidget(self.campo)
         caja.addWidget(etiqueta("La app usará esta dirección seguida de /api/sac.", "ayuda"))
+
+        caja.addSpacing(10)
+
+        caja.addWidget(etiqueta("Enviar el latido cada (segundos)", "etiqueta"))
+        self.campo_latido = CampoTexto()
+        self.campo_latido.setText(str(latido_seg))
+        self.campo_latido.setValidator(QIntValidator(0, 999, self))
+        self.campo_latido.setMaxLength(3)
+        self.campo_latido.setAccessibleName("Segundos entre latidos")
+        caja.addWidget(self.campo_latido)
+        ayuda_latido = etiqueta(
+            f"Entre {settings.LATIDO_MIN} y {settings.LATIDO_MAX}. El servidor desconecta a quien pasa 3 minutos sin señal.", "ayuda")
+        ayuda_latido.setWordWrap(True)
+        caja.addWidget(ayuda_latido)
+        caja.addSpacing(10)
+
+        caja.addWidget(etiqueta("Nueva contraseña de configuración", "etiqueta"))
+        self.campo_clave = CampoTexto()
+        self.campo_clave.setEchoMode(QLineEdit.EchoMode.Password)
+        self.campo_clave.setPlaceholderText("Déjala vacía para no cambiarla")
+        caja.addWidget(self.campo_clave)
+        self.campo_clave2 = CampoTexto()
+        self.campo_clave2.setEchoMode(QLineEdit.EchoMode.Password)
+        self.campo_clave2.setPlaceholderText("Repite la nueva contraseña")
+        caja.addSpacing(4)
+        caja.addWidget(self.campo_clave2)
 
         self.error = etiqueta("", "error")
         self.error.setWordWrap(True)
@@ -258,11 +340,31 @@ class DialogoConfiguracion(QDialog):
     def iniciar_con_windows(self) -> bool:
         return self.interruptor.activo()
 
+    def latido_seg(self) -> int:
+        try:
+            return int(self.campo_latido.text())
+        except ValueError:
+            return 0
+
+    def nueva_clave(self) -> str:
+        """Contraseña nueva, o cadena vacía si no se cambia."""
+        return self.campo_clave.text()
+
+    def _fallo(self, texto: str, campo: QLineEdit) -> None:
+        self.error.setText(texto)
+        self.error.show()
+        campo.setFocus()
+
     def _guardar(self) -> None:
         url = self.servidor()
         if not (url.startswith("http://") or url.startswith("https://")) or len(url) < 10:
-            self.error.setText("Escribe la dirección completa, empezando por http:// o https://")
-            self.error.show()
-            self.campo.setFocus()
-            return
+            return self._fallo("Escribe la dirección completa, empezando por http:// o https://", self.campo)
+        if not settings.LATIDO_MIN <= self.latido_seg() <= settings.LATIDO_MAX:
+            return self._fallo(f"El latido debe estar entre {settings.LATIDO_MIN} y {settings.LATIDO_MAX} segundos.", self.campo_latido)
+        clave = self.nueva_clave()
+        if clave or self.campo_clave2.text():
+            if len(clave) < settings.CLAVE_MIN:
+                return self._fallo(f"La contraseña nueva debe tener al menos {settings.CLAVE_MIN} caracteres.", self.campo_clave)
+            if clave != self.campo_clave2.text():
+                return self._fallo("Las dos contraseñas no coinciden.", self.campo_clave2)
         self.accept()

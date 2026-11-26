@@ -20,9 +20,8 @@ from login_window import VentanaLogin
 from single_instance import InstanciaUnica
 from tray import Bandeja
 from uso import PASO, MedidorUso
-from widgets import DialogoConfiguracion, confirmar
+from widgets import DialogoConfiguracion, confirmar, pedir_clave
 
-LATIDO_MS = 60_000  # señal de vida cada 60 s
 REINTENTO_MS = 15_000  # sin conexión se reintenta más seguido
 
 MSG_SALIR = "Al salir dejarás de enviar señal y en unos minutos pasarás a Desconectado. ¿Salir?"
@@ -184,7 +183,7 @@ class Aplicacion(QObject):
         self.hilo.start()
 
         self.reloj = QTimer(self)
-        self.reloj.setInterval(LATIDO_MS)
+        self.reloj.setInterval(self._latido_ms())
         self.reloj.timeout.connect(self._latir)
 
         # Cada pocos segundos: muestra del uso de aplicaciones y revisión de inactividad
@@ -198,7 +197,7 @@ class Aplicacion(QObject):
         self.login.configuracion_pedida.connect(self._configurar)
         m = self.bandeja.menu
         m.estado_elegido.connect(self._elegir_estado)
-        m.inicio_windows_cambiado.connect(self._cambiar_inicio_windows)
+        m.inicio_windows_cambiado.connect(self._pedir_inicio_windows)
         m.configuracion_pedida.connect(self._configurar)
         m.cerrar_sesion_pedido.connect(self._cerrar_sesion)
         m.iniciar_sesion_pedido.connect(self.login.mostrar)
@@ -225,7 +224,7 @@ class Aplicacion(QObject):
         self.sesion = sesion
         self.pedir_config.emit(sesion.servidor, sesion.token)
         self.bandeja.set_sesion(sesion.nombre, sesion.username)
-        self.reloj.start(LATIDO_MS)
+        self.reloj.start(self._latido_ms())
 
     def _olvidar_sesion(self) -> None:
         self.sesion = None
@@ -266,7 +265,7 @@ class Aplicacion(QObject):
             self.bandeja.notificar("No se pudo guardar la sesión en Windows. Tendrás que entrar de nuevo al reiniciar.")
         self.sesion = guardada
         self.bandeja.set_sesion(guardada.nombre, guardada.username)
-        self.reloj.start(LATIDO_MS)
+        self.reloj.start(self._latido_ms())
         self.login.hide()
         self.bandeja.notificar("Sesión iniciada. La app sigue en la bandeja, junto al reloj.", aviso=False)
 
@@ -318,7 +317,7 @@ class Aplicacion(QObject):
             return
         self._conectado = conectado
         self.bandeja.set_conexion(conectado)
-        self.reloj.setInterval(LATIDO_MS if conectado else REINTENTO_MS)
+        self.reloj.setInterval(self._latido_ms() if conectado else REINTENTO_MS)
 
     def _latir(self) -> None:
         if self.sesion and not self._latido_en_curso:
@@ -376,10 +375,24 @@ class Aplicacion(QObject):
 
     # -- preferencias ------------------------------------------------------
 
+    def _latido_ms(self) -> int:
+        return self.cfg.latido_seg * 1000
+
+    def _autorizar(self) -> bool:
+        """La configuración solo se cambia con la contraseña de configuración."""
+        return pedir_clave(self.cfg.clave_correcta)
+
     def _configurar(self) -> None:
-        dlg = DialogoConfiguracion(self.cfg.servidor, self.cfg.iniciar_con_windows)
+        if not self._autorizar():
+            return
+        dlg = DialogoConfiguracion(self.cfg.servidor, self.cfg.iniciar_con_windows, self.cfg.latido_seg)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
+        self.cfg.latido_seg = dlg.latido_seg()
+        if dlg.nueva_clave():
+            self.cfg.cambiar_clave(dlg.nueva_clave())
+        if self.sesion and self._conectado:
+            self.reloj.setInterval(self._latido_ms())
         cambio_servidor = dlg.servidor() != self.cfg.servidor
         if cambio_servidor and self.sesion:
             # El token es del servidor anterior: se cierra esa sesión allá.
@@ -391,6 +404,13 @@ class Aplicacion(QObject):
         self.bandeja.menu.set_inicio_windows(self.cfg.iniciar_con_windows)
         if not self.sesion:
             self.login.mostrar(aviso="Cambiaste el servidor. Inicia sesión de nuevo." if cambio_servidor else None)
+
+    def _pedir_inicio_windows(self, activo: bool) -> None:
+        """Interruptor del menú: también pide la contraseña; si no se da, vuelve a como estaba."""
+        if self._autorizar():
+            self._cambiar_inicio_windows(activo)
+        else:
+            self.bandeja.menu.set_inicio_windows(self.cfg.iniciar_con_windows)
 
     def _cambiar_inicio_windows(self, activo: bool) -> None:
         self.cfg.iniciar_con_windows = activo

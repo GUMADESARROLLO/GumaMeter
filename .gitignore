@@ -4,3 +4,7 @@ dist/
 __pycache__/
 .pytest_cache/
 *.pyc
+
+# Contraseña de configuración y su huella generada
+.env
+src/_clave_inicial.py

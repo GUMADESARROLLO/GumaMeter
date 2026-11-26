@@ -1,11 +1,14 @@
 """Preferencias y sesión guardada.
 
-- Preferencias (URL del servidor, iniciar con Windows): ``%APPDATA%\\GumaMeter\\config.json``.
+- Preferencias (URL del servidor, iniciar con Windows, cada cuánto se envía el latido): ``%APPDATA%\\GumaMeter\\config.json``.
 - Token: Administrador de credenciales de Windows (``keyring``). Nunca en texto plano.
+- Contraseña de configuración: solo su huella (PBKDF2), nunca la contraseña.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import sys
@@ -16,6 +19,22 @@ NOMBRE_APP = "GumaMeter"
 SERVIDOR_POR_DEFECTO = "http://sac.umk.local"
 
 NOMBRE_ANTERIOR = "SAC Estados"  # así se llamaba la app; ver migrar_nombre_anterior()
+
+# Latido (señal de vida). El servidor pasa a Desconectado a los 3 minutos sin señal,
+# por eso el máximo deja margen para un latido perdido.
+LATIDO_POR_DEFECTO = 60
+LATIDO_MIN = 15
+LATIDO_MAX = 120
+
+# Contraseña de configuración con la que sale la app. Aquí solo llega su huella (PBKDF2):
+# la contraseña se escribe en .env y tools/generar_clave.py crea src/_clave_inicial.py
+# (ninguno de los dos se sube a git). Se puede cambiar en cada equipo desde Configuración.
+try:
+    from _clave_inicial import CLAVE_INICIAL
+except ImportError:
+    CLAVE_INICIAL = ""  # sin generar: la configuración queda bloqueada hasta correr generar_clave.py
+CLAVE_MIN = 6
+_ITERACIONES = 200_000
 
 _SERVICIO = NOMBRE_APP
 _CUENTA = "sesion"
@@ -39,10 +58,46 @@ def recurso(*partes: str) -> str:
     return str(base.joinpath("assets", *partes))
 
 
+def huella_clave(clave: str) -> str:
+    """Huella para guardar: ``pbkdf2$iteraciones$sal$resumen`` (la contraseña no se guarda)."""
+    sal = os.urandom(16)
+    resumen = hashlib.pbkdf2_hmac("sha256", clave.encode("utf-8"), sal, _ITERACIONES)
+    return f"pbkdf2${_ITERACIONES}${sal.hex()}${resumen.hex()}"
+
+
+def _coincide(clave: str, huella: str) -> bool:
+    try:
+        tipo, iteraciones, sal, resumen = huella.split("$")
+        if tipo != "pbkdf2":
+            return False
+        calculado = hashlib.pbkdf2_hmac("sha256", clave.encode("utf-8"), bytes.fromhex(sal), int(iteraciones))
+        return hmac.compare_digest(calculado, bytes.fromhex(resumen))
+    except (ValueError, TypeError):
+        return False
+
+
+def _huella_valida(huella: object) -> bool:
+    return isinstance(huella, str) and huella.startswith("pbkdf2$") and huella.count("$") == 3
+
+
+def ajustar_latido(segundos: object) -> int:
+    if not isinstance(segundos, int) or isinstance(segundos, bool):
+        return LATIDO_POR_DEFECTO
+    return max(LATIDO_MIN, min(LATIDO_MAX, segundos))
+
+
 @dataclass
 class Config:
     servidor: str = SERVIDOR_POR_DEFECTO
     iniciar_con_windows: bool = True
+    latido_seg: int = LATIDO_POR_DEFECTO
+    clave: str = ""  # huella de la contraseña de configuración; vacío = la inicial
+
+    def clave_correcta(self, clave: str) -> bool:
+        return _coincide(clave, self.clave or CLAVE_INICIAL)
+
+    def cambiar_clave(self, nueva: str) -> None:
+        self.clave = huella_clave(nueva)
 
     @classmethod
     def cargar(cls) -> tuple["Config", bool]:
@@ -58,6 +113,10 @@ class Config:
                 cfg.servidor = datos["servidor"].strip()
             if isinstance(datos.get("iniciar_con_windows"), bool):
                 cfg.iniciar_con_windows = datos["iniciar_con_windows"]
+            if "latido_seg" in datos:
+                cfg.latido_seg = ajustar_latido(datos["latido_seg"])
+            if _huella_valida(datos.get("clave")):
+                cfg.clave = datos["clave"]
         return cfg, False
 
     def guardar(self) -> None:
